@@ -8,6 +8,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart' hide TabBarTheme;
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/desktop/widgets/mtec_ui.dart';
 import 'package:flutter_hbb/desktop/pages/remote_page.dart';
 import 'package:flutter_hbb/desktop/pages/view_camera_page.dart';
 import 'package:flutter_hbb/main.dart';
@@ -518,6 +519,12 @@ class _DesktopTabState extends State<DesktopTab>
     super.onWindowClose();
   }
 
+  // A janela principal ganha uma barra de titulo mais alta, com a marca.
+  bool get _brandHeader =>
+      tabType == DesktopTabType.main && !bind.isIncomingOnly();
+  double get _barHeight =>
+      _brandHeader ? kMtecTitleBarHeight : _kTabBarHeight;
+
   @override
   Widget build(BuildContext context) {
     return Column(children: [
@@ -526,13 +533,17 @@ class _DesktopTabState extends State<DesktopTab>
             !(kUseCompatibleUiMode && isHideSingleItem())) {
           final showBottomDivider = _showTabBarBottomDivider(tabType);
           return SizedBox(
-            height: _kTabBarHeight,
+            height: _barHeight,
             child: Column(
               children: [
                 SizedBox(
-                  height:
-                      showBottomDivider ? _kTabBarHeight - 1 : _kTabBarHeight,
-                  child: _buildBar(),
+                  height: showBottomDivider ? _barHeight - 1 : _barHeight,
+                  child: _brandHeader
+                      ? CustomPaint(
+                          painter: const MtecSwooshPainter(),
+                          child: _buildBar(),
+                        )
+                      : _buildBar(),
                 ),
                 if (showBottomDivider)
                   const Divider(
@@ -643,7 +654,14 @@ class _DesktopTabState extends State<DesktopTab>
                         )),
                     Offstage(
                       offstage: kUseCompatibleUiMode || isMacOS,
-                      child: Row(children: [
+                      child: _brandHeader
+                          ? Padding(
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 14),
+                              child:
+                                  MtecBrand(name: bind.mainGetAppNameSync()),
+                            )
+                          : Row(children: [
                         Offstage(
                           offstage: !showLogo,
                           child: loadIcon(16),
@@ -692,7 +710,11 @@ class _DesktopTabState extends State<DesktopTab>
                   ],
                 ))),
         // hide simulated action buttons when we in compatible ui mode, because of reusing system title bar.
-        WindowActionPanel(
+        Align(
+          // Botoes da janela no topo, mesmo com a barra mais alta.
+          alignment: _brandHeader ? Alignment.topCenter : Alignment.center,
+          widthFactor: 1,
+          child: WindowActionPanel(
           isMainWindow: isMainWindow,
           state: state,
           tabController: controller,
@@ -703,7 +725,8 @@ class _DesktopTabState extends State<DesktopTab>
           showClose: showClose,
           onClose: onWindowCloseButton,
           labelGetter: labelGetter,
-        ).paddingOnly(left: 10)
+        ).paddingOnly(left: 10),
+        )
       ],
     );
   }

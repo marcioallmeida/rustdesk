@@ -5,8 +5,8 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/common/widgets/connection_page_title.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/desktop/widgets/mtec_ui.dart';
 import 'package:flutter_hbb/desktop/widgets/popup_menu.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:get/get.dart';
@@ -163,7 +163,12 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
               : stateGlobal.svcStatus.value == SvcStatus.notReady
                   ? translate("not_ready_status")
                   : translate('Ready'),
-      style: TextStyle(fontSize: em),
+      style: TextStyle(
+          fontSize: em,
+          fontWeight: !_svcStopped.value &&
+                  stateGlobal.svcStatus.value == SvcStatus.ready
+              ? FontWeight.w700
+              : FontWeight.normal),
     );
   }
 
@@ -376,16 +381,34 @@ class _ConnectionPageState extends State<ConnectionPage>
   /// UI for the remote ID TextField.
   /// Search for a peer.
   Widget _buildRemoteIDTextField(BuildContext context) {
-    var w = Container(
-      width: 320 + 20 * 2,
-      padding: const EdgeInsets.fromLTRB(20, 24, 20, 22),
-      decoration: BoxDecoration(
-          borderRadius: const BorderRadius.all(Radius.circular(13)),
-          border: Border.all(color: Theme.of(context).colorScheme.background)),
-      child: Ink(
+    var w = MtecHeroCard(
         child: Column(
           children: [
-            getConnectionPageTitle(context, false).marginOnly(bottom: 15),
+            Row(
+              children: [
+                const Icon(Icons.monitor_outlined, color: kMtecBlue, size: 22),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    translate('Control Remote Desktop'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w700,
+                        color: mtecTextColor(context)),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Tooltip(
+                  waitDuration: Duration(milliseconds: 300),
+                  message: translate("id_input_tip"),
+                  child: Icon(Icons.help_outline_outlined,
+                      size: 16,
+                      color: mtecTextColor(context).withOpacity(0.5)),
+                ),
+              ],
+            ).marginOnly(bottom: 15),
             Row(
               children: [
                 Expanded(
@@ -461,7 +484,34 @@ class _ConnectionPageState extends State<ConnectionPage>
                           cursorColor:
                               Theme.of(context).textTheme.titleLarge?.color,
                           decoration: InputDecoration(
-                              filled: false,
+                              filled: true,
+                              fillColor: mtecCardColor(context),
+                              prefixIcon: const Icon(Icons.monitor_outlined,
+                                  size: 20),
+                              suffixIcon:
+                                  ValueListenableBuilder<TextEditingValue>(
+                                valueListenable: fieldTextEditingController,
+                                builder: (context, value, child) => value
+                                        .text.isEmpty
+                                    ? const SizedBox.shrink()
+                                    : IconButton(
+                                        icon: const Icon(Icons.close, size: 18),
+                                        onPressed: () {
+                                          _idController.id = '';
+                                          fieldTextEditingController.clear();
+                                        },
+                                      ),
+                              ),
+                              border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(8)),
+                              enabledBorder: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(8),
+                                  borderSide: BorderSide(
+                                      color: mtecBorderColor(context))),
+                              focusedBorder: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(8),
+                                  borderSide: const BorderSide(
+                                      color: kMtecBlue, width: 1.5)),
                               counterText: '',
                               hintText: _idInputFocused.value
                                   ? null
@@ -517,7 +567,7 @@ class _ConnectionPageState extends State<ConnectionPage>
                                 child: ConstrainedBox(
                                   constraints: BoxConstraints(
                                     maxHeight: maxHeight,
-                                    maxWidth: 319,
+                                    maxWidth: 340,
                                   ),
                                   child: _allPeersLoader.peers.isEmpty &&
                                           !_allPeersLoader.isPeersLoaded
@@ -552,20 +602,37 @@ class _ConnectionPageState extends State<ConnectionPage>
               padding: const EdgeInsets.only(top: 13.0),
               child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [
                 SizedBox(
-                  height: 28.0,
+                  height: 40.0,
                   child: ElevatedButton(
                     onPressed: () {
                       onConnect();
                     },
-                    child: Text(translate("Connect")),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: kMtecBlue,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(horizontal: 34),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8)),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.sync_alt, size: 18),
+                        const SizedBox(width: 10),
+                        Text(translate("Connect"),
+                            style: const TextStyle(
+                                fontSize: 15, fontWeight: FontWeight.w700)),
+                      ],
+                    ),
                   ),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 10),
                 Container(
-                  height: 28.0,
-                  width: 28.0,
+                  height: 40.0,
+                  width: 40.0,
                   decoration: BoxDecoration(
-                    border: Border.all(color: Theme.of(context).dividerColor),
+                    color: mtecCardColor(context),
+                    border: Border.all(color: mtecBorderColor(context)),
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: Center(
@@ -576,9 +643,10 @@ class _ConnectionPageState extends State<ConnectionPage>
                               child: _menuOpen.value
                                   ? Transform.rotate(
                                       angle: pi,
-                                      child: Icon(IconFont.more, size: 14),
+                                      child: Icon(Icons.keyboard_arrow_down,
+                                          size: 20),
                                     )
-                                  : Icon(IconFont.more, size: 14),
+                                  : Icon(Icons.keyboard_arrow_down, size: 20),
                               onTapDown: (e) {
                                 offset = e.globalPosition;
                               },
@@ -655,10 +723,8 @@ class _ConnectionPageState extends State<ConnectionPage>
               ]),
             ),
           ],
-        ),
-      ),
-    );
+        ));
     return Container(
-        constraints: const BoxConstraints(maxWidth: 600), child: w);
+        constraints: const BoxConstraints(maxWidth: 900), child: w);
   }
 }
