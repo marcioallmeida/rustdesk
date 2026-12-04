@@ -539,9 +539,12 @@ class _DesktopTabState extends State<DesktopTab>
                 SizedBox(
                   height: showBottomDivider ? _barHeight - 1 : _barHeight,
                   child: _brandHeader
-                      ? CustomPaint(
-                          painter: const MtecSwooshPainter(),
-                          child: _buildBar(),
+                      ? Container(
+                          color: mtecCardColor(context),
+                          child: CustomPaint(
+                            painter: const MtecSwooshPainter(),
+                            child: _buildBar(),
+                          ),
                         )
                       : _buildBar(),
                 ),

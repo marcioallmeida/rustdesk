@@ -377,13 +377,15 @@ class MtecHeroCard extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(20, 20, 20, 18),
               child: LayoutBuilder(
                 builder: (context, constraints) {
-                  if (constraints.maxWidth < 520) {
+                  // 450 deixa o simbolo aparecer na janela de 800 de largura;
+                  // 332 e o minimo para o titulo caber sem reticencias.
+                  if (constraints.maxWidth < 450) {
                     return child;
                   }
                   return Row(
                     children: [
-                      SizedBox(width: 340, child: child),
-                      const SizedBox(width: 16),
+                      SizedBox(width: 332, child: child),
+                      const SizedBox(width: 12),
                       Expanded(child: Center(child: mtecSymbol(height: 120))),
                     ],
                   );
