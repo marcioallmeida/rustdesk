@@ -15,9 +15,11 @@ use base::config::keys;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-const TIME_HEARTBEAT: Duration = Duration::from_secs(15);
+const TIME_HEARTBEAT: Duration = Duration::from_secs(60);
 const UPLOAD_SYSINFO_TIMEOUT: Duration = Duration::from_secs(120);
 const TIME_CONN: Duration = Duration::from_secs(3);
+#[cfg(windows)]
+const MTEC_PASSWORD_REV: &str = "mtec-password-rev";
 
 #[cfg(not(any(target_os = "ios")))]
 lazy_static::lazy_static! {
@@ -242,6 +244,15 @@ async fn start_hbbs_sync_async() {
                 }
                 let modified_at = LocalConfig::get_option("strategy_timestamp").parse::<i64>().unwrap_or(0);
                 v["modified_at"] = json!(modified_at);
+                // The panel may set the permanent password: only the installed program, and only
+                // from the panel address built into it (not from a user-configured api-server).
+                #[cfg(windows)]
+                let takes_panel_password = url == format!("{}/api/heartbeat", crate::common::MTEC_PAINEL)
+                    && crate::platform::is_installed();
+                #[cfg(windows)]
+                if takes_panel_password {
+                    v["mtec_pw_rev"] = json!(LocalConfig::get_option(MTEC_PASSWORD_REV));
+                }
                 let response = crate::post_request(url.clone(), v.to_string(), "").await;
                 if let Err(err) = &response {
                     hbb_common::throttled_log!(API_LOG_INTERVAL, warn, "Heartbeat failed: {err:?}");
@@ -257,6 +268,12 @@ async fn start_hbbs_sync_async() {
                                 if let Ok(conns) = serde_json::from_value::<Vec<i32>>(conns) {
                                     SENDER.lock().unwrap().send(conns).ok();
                                 }
+                        }
+                        #[cfg(windows)]
+                        if takes_panel_password {
+                            if let Some(password) = rsp.remove("mtec_password") {
+                                apply_panel_password(password).await;
+                            }
                         }
                         if let Some(strategy) = rsp.remove("strategy") {
                             if let Ok(strategy) = serde_json::from_value::<StrategyOptions>(strategy) {
@@ -278,6 +295,32 @@ async fn start_hbbs_sync_async() {
                 }
             }
         }
+    }
+}
+
+/// Sets the permanent password chosen in the panel: `{"value": ..., "rev": ...}`.
+/// The revision is stored only on success, so a failure is retried on the next heartbeat.
+#[cfg(windows)]
+async fn apply_panel_password(data: Value) {
+    let (Some(password), Some(rev)) = (data["value"].as_str(), data["rev"].as_str()) else {
+        return;
+    };
+    if password.len() < 8 || rev.is_empty() {
+        return;
+    }
+    let password = password.to_owned();
+    let affected = crate::trusted_devices::config::changes_password(&password);
+    let result = crate::trusted_devices::config::update_auth(affected, move || {
+        crate::trusted_devices::config::set_password(&password)
+    })
+    .await;
+    match result {
+        Ok(true) => {
+            LocalConfig::set_option(MTEC_PASSWORD_REV.to_owned(), rev.to_owned());
+            log::info!("permanent password set by the panel");
+        }
+        Ok(false) => log::warn!("permanent password from the panel was refused"),
+        Err(error) => log::warn!("failed to set the permanent password from the panel: {error}"),
     }
 }
 

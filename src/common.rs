@@ -1284,6 +1284,8 @@ pub fn get_api_server(api: String, custom: String) -> String {
     res
 }
 
+pub const MTEC_PAINEL: &str = "https://mtecnologia.com.br/remoto";
+
 fn get_api_server_(api: String, custom: String) -> String {
     #[cfg(windows)]
     if let Ok(lic) = crate::platform::windows::get_license_from_exe_name() {
@@ -1293,6 +1295,9 @@ fn get_api_server_(api: String, custom: String) -> String {
     }
     if !api.is_empty() {
         return api.to_owned();
+    }
+    if is_custom_client() {
+        return MTEC_PAINEL.to_owned();
     }
     let s0 = get_custom_rendezvous_server(custom);
     if !s0.is_empty() {
