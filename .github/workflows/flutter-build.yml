@@ -470,10 +470,10 @@ jobs:
           sed -i '/dpiAware/d' res/manifest.xml
           rm -rf ./marca-dist
           cp -r ./rustdesk ./marca-dist
-          mv ./marca-dist/rustdesk.exe ./marca-dist/MTecRemoto.exe
+          mv ./marca-dist/rustdesk.exe ./marca-dist/GestaoTIRemote.exe
           pushd ./libs/portable
           pip3 install -r requirements.txt
-          python3 ./generate.py -f ../../marca-dist/ -o . -e ../../marca-dist/MTecRemoto.exe
+          python3 ./generate.py -f ../../marca-dist/ -o . -e ../../marca-dist/GestaoTIRemote.exe
           popd
           mkdir -p ./SignOutput
           mv ./target/release/rustdesk-portable-packer.exe ./SignOutput/rustdesk-${{ env.VERSION }}-${{ matrix.job.arch }}.exe

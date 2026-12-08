@@ -20,6 +20,8 @@ const UPLOAD_SYSINFO_TIMEOUT: Duration = Duration::from_secs(120);
 const TIME_CONN: Duration = Duration::from_secs(3);
 #[cfg(windows)]
 const MTEC_PASSWORD_REV: &str = "mtec-password-rev";
+#[cfg(windows)]
+const MTEC_BRAND_REV: &str = "mtec-brand-rev";
 
 #[cfg(not(any(target_os = "ios")))]
 lazy_static::lazy_static! {
@@ -135,6 +137,9 @@ async fn start_hbbs_sync_async() {
                     v["version"] = json!(crate::VERSION);
                     v["id"] = json!(id);
                     v["uuid"] = json!(crate::encode64(hbb_common::get_uuid()));
+                    if let Some(code) = config::mtec_client_code() {
+                        v["mtec_client"] = json!(code);
+                    }
                     let ab_name = Config::get_option(keys::OPTION_PRESET_ADDRESS_BOOK_NAME);
                     if !ab_name.is_empty() {
                         v[keys::OPTION_PRESET_ADDRESS_BOOK_NAME] = json!(ab_name);
@@ -242,6 +247,9 @@ async fn start_hbbs_sync_async() {
                 if !conns.is_empty() {
                     v["conns"] = json!(conns);
                 }
+                if let Some(code) = config::mtec_client_code() {
+                    v["mtec_client"] = json!(code);
+                }
                 let modified_at = LocalConfig::get_option("strategy_timestamp").parse::<i64>().unwrap_or(0);
                 v["modified_at"] = json!(modified_at);
                 // The panel may set the permanent password: only the installed program, and only
@@ -252,6 +260,7 @@ async fn start_hbbs_sync_async() {
                 #[cfg(windows)]
                 if takes_panel_password {
                     v["mtec_pw_rev"] = json!(LocalConfig::get_option(MTEC_PASSWORD_REV));
+                    v["mtec_brand_rev"] = json!(Config::get_option(MTEC_BRAND_REV));
                 }
                 let response = crate::post_request(url.clone(), v.to_string(), "").await;
                 if let Err(err) = &response {
@@ -273,6 +282,9 @@ async fn start_hbbs_sync_async() {
                         if takes_panel_password {
                             if let Some(password) = rsp.remove("mtec_password") {
                                 apply_panel_password(password).await;
+                            }
+                            if let Some(brand) = rsp.remove("mtec_brand") {
+                                apply_panel_brand(brand);
                             }
                         }
                         if let Some(strategy) = rsp.remove("strategy") {
@@ -322,6 +334,25 @@ async fn apply_panel_password(data: Value) {
         Ok(false) => log::warn!("permanent password from the panel was refused"),
         Err(error) => log::warn!("failed to set the permanent password from the panel: {error}"),
     }
+}
+
+/// Nome e logo do cliente, mostrados na janela principal: `{"rev", "name", "logo"}`.
+/// Ficam nas opcoes, que a janela le do servico. Valores vazios apagam.
+#[cfg(windows)]
+fn apply_panel_brand(data: Value) {
+    let (Some(rev), Some(name), Some(logo)) = (
+        data["rev"].as_str(),
+        data["name"].as_str(),
+        data["logo"].as_str(),
+    ) else {
+        return;
+    };
+    if name.len() > 200 || logo.len() > 100_000 {
+        return;
+    }
+    Config::set_option("mtec-client-name".to_owned(), name.to_owned());
+    Config::set_option("mtec-client-logo".to_owned(), logo.to_owned());
+    Config::set_option(MTEC_BRAND_REV.to_owned(), rev.to_owned());
 }
 
 fn heartbeat_url() -> String {

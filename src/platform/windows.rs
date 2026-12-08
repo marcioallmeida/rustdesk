@@ -1625,6 +1625,12 @@ fn get_after_install(
     ", create_service=get_create_service(&exe))
 }
 
+/// Grava o codigo do cliente (so digitos) na pasta de instalacao.
+fn mtec_client_cmd(path: &str, code: Option<String>) -> String {
+    code.map(|code| format!(">\"{path}\\{}\" echo {code}", config::MTEC_CLIENT_FILE))
+        .unwrap_or_default()
+}
+
 pub fn install_me(options: &str, path: String, silent: bool, debug: bool) -> ResultType<()> {
     // MSI and EXE installations use different registry layouts, so MSI-to-EXE upgrades are not supported.
     let (installed_subkey, _, _, _) = get_install_info();
@@ -1733,6 +1739,13 @@ if exist \"{tmp_path}\\{app_name} Tray.lnk\" del /f /q \"{tmp_path}\\{app_name} 
     );
     let src_exe = cur_exe.clone();
 
+    // Codigo do cliente: o do instalador ou, numa reinstalacao sem ele, o ja instalado.
+    // Lido antes dos comandos, porque a desinstalacao apaga a pasta.
+    let mtec_client_cmd = mtec_client_cmd(
+        &path,
+        config::mtec_client_code().or_else(|| config::mtec_client_code_in(&path)),
+    );
+
     // potential bug here: if run_cmd cancelled, but config file is changed.
     if let Some(lic) = get_license() {
         Config::set_option("key".into(), lic.key);
@@ -1779,6 +1792,7 @@ copy /Y \"{tmp_path}\\{app_name} Tray.lnk\" \"%PROGRAMDATA%\\Microsoft\\Windows\
 chcp 65001
 md \"{path}\"
 {copy_exe}
+{mtec_client_cmd}
 reg add {subkey} /f
 reg add {subkey} /f /v DisplayIcon /t REG_SZ /d \"{display_icon}\"
 reg add {subkey} /f /v DisplayName /t REG_SZ /d \"{app_name}\"
@@ -3655,6 +3669,7 @@ sc stop {app_name}
 taskkill /F /IM {app_name}.exe{filter}
 {reg_cmd}
 {copy_exe}
+{mtec_client_cmd}
 {rename_exe}
 {remove_meta_toml}
 {restore_service_cmd}
@@ -3664,6 +3679,7 @@ taskkill /F /IM {app_name}.exe{filter}
     ",
         app_name = app_name,
         copy_exe = copy_exe_cmd(&src_exe, &exe, &path)?,
+        mtec_client_cmd = mtec_client_cmd(&path, config::mtec_client_code()),
         rename_exe = rename_exe_cmd(&src_exe, &path)?,
         remove_meta_toml = remove_meta_toml_cmd(is_msi.unwrap_or(true), &path),
         sleep = if debug { "timeout 300" } else { "" },

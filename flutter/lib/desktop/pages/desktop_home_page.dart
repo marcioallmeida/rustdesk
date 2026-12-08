@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -31,6 +32,54 @@ class DesktopHomePage extends StatefulWidget {
 }
 
 const borderColor = Color(0xFF2F65BA);
+
+/// Mostra o cliente quando o painel informar; confere as opcoes a cada 5 s.
+class _ClientBrand extends StatefulWidget {
+  const _ClientBrand({Key? key}) : super(key: key);
+
+  @override
+  State<_ClientBrand> createState() => _ClientBrandState();
+}
+
+class _ClientBrandState extends State<_ClientBrand> {
+  Timer? _timer;
+  String _name = '';
+  String _logoText = '';
+  Uint8List? _logo;
+
+  @override
+  void initState() {
+    super.initState();
+    _read();
+    _timer = Timer.periodic(const Duration(seconds: 5), (_) => _read());
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  void _read() {
+    final name = bind.mainGetOptionSync(key: 'mtec-client-name');
+    final logoText = bind.mainGetOptionSync(key: 'mtec-client-logo');
+    if (name == _name && logoText == _logoText) return;
+    Uint8List? logo;
+    try {
+      if (logoText.isNotEmpty) logo = base64Decode(logoText);
+    } catch (_) {}
+    setState(() {
+      _name = name;
+      _logoText = logoText;
+      _logo = logo;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => _name.isEmpty
+      ? const SizedBox.shrink()
+      : MtecClientCard(name: _name, logo: _logo);
+}
 
 class _DesktopHomePageState extends State<DesktopHomePage>
     with AutomaticKeepAliveClientMixin, WidgetsBindingObserver {
@@ -87,6 +136,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
       buildTip(context),
       if (!isOutgoingOnly) buildIDBoard(context),
       if (!isOutgoingOnly) buildPasswordBoard(context),
+      if (!isOutgoingOnly) const _ClientBrand(),
       FutureBuilder<Widget>(
         future: Future.value(
             Obx(() => buildHelpCards(stateGlobal.updateUrl.value))),

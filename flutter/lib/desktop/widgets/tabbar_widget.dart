@@ -662,7 +662,7 @@ class _DesktopTabState extends State<DesktopTab>
                               padding:
                                   const EdgeInsets.symmetric(horizontal: 14),
                               child:
-                                  MtecBrand(name: bind.mainGetAppNameSync()),
+                                  MtecBrand(name: kMtecDisplayName),
                             )
                           : Row(children: [
                         Offstage(

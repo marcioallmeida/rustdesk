@@ -1,6 +1,8 @@
 // Visual da marca para a janela principal. Copiado para
 // flutter/lib/desktop/widgets/ pelo aplicar-marca.ps1.
 // Depende apenas do Flutter, para poder ser conferido isoladamente.
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 
 const kMtecBlue = Color(0xFF0A6FD8);
@@ -10,6 +12,7 @@ const kMtecSky = Color(0xFF29B6F6);
 const kMtecSymbolAsset = 'assets/marca_simbolo.png';
 const kMtecTitleBarHeight = 58.0;
 const kMtecLeftPaneWidth = 236.0;
+const kMtecDisplayName = 'GestãoTI Remote';
 
 bool mtecIsDark(BuildContext context) =>
     Theme.of(context).brightness == Brightness.dark;
@@ -43,7 +46,7 @@ class MtecBrand extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // "MTecRemoto" vira "MTec" + "Remoto": corta na ultima maiuscula.
+    // "GestãoTI Remote" vira "GestãoTI " + "Remote": corta na ultima maiuscula.
     final capitals = RegExp(r'[A-Z]').allMatches(name).toList();
     final cut = capitals.isEmpty || capitals.last.start == 0
         ? name.length
@@ -78,6 +81,50 @@ class MtecBrand extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// Nome e logo do cliente atendido, enviados pelo painel.
+class MtecClientCard extends StatelessWidget {
+  const MtecClientCard({Key? key, required this.name, this.logo})
+      : super(key: key);
+
+  final String name;
+  final Uint8List? logo;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        // Fundo claro sempre: logos costumam ser feitos para fundo branco.
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: mtecBorderColor(context)),
+      ),
+      child: Column(
+        children: [
+          if (logo != null)
+            Image.memory(
+              logo!,
+              height: 44,
+              fit: BoxFit.contain,
+              gaplessPlayback: true,
+              errorBuilder: (context, error, stackTrace) =>
+                  const SizedBox.shrink(),
+            ),
+          if (logo != null) const SizedBox(height: 6),
+          Text(
+            name,
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+                color: kMtecNavy, fontSize: 12, fontWeight: FontWeight.w600),
+          ),
+        ],
+      ),
     );
   }
 }
