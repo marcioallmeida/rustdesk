@@ -116,7 +116,9 @@ impl PrivacyMode for PrivacyModeImpl {
             std::thread::sleep(std::time::Duration::from_millis(1_000));
         }
 
-        if let Err(e) = self.show_privacy_windows(conn_id, true) {
+        // GestaoTI Remote: a tela "Em manutencao" automatica pode deixar teclado e mouse livres
+        let hook_input = !crate::mtec_remote::overlay_no_input_block();
+        if let Err(e) = self.show_privacy_windows(conn_id, hook_input) {
             self.stop();
             return Err(e);
         }

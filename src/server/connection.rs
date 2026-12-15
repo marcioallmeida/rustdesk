@@ -2233,7 +2233,32 @@ impl Connection {
                 self.try_sub_monitor_services();
             }
         }
+        #[cfg(windows)]
+        if sub_service {
+            self.mtec_maintenance_screen().await;
+        }
         true
+    }
+
+    /// GestaoTI Remote: ao entrar um acesso remoto, o computador mostra a tela "Em manutencao"
+    /// (modo de privacidade com a politica do painel). Sai quando o acesso termina.
+    #[cfg(windows)]
+    async fn mtec_maintenance_screen(&mut self) {
+        if !self.is_authed_remote_conn()
+            || !self.privacy_mode
+            || !privacy_mode::is_privacy_mode_supported()
+            || privacy_mode::is_in_privacy_mode()
+            || !crate::platform::is_installed()
+        {
+            return;
+        }
+        let Some(policy) = crate::mtec_remote::overlay_policy() else {
+            return;
+        };
+        crate::mtec_remote::prepare_overlay(&policy);
+        crate::mtec_remote::set_overlay_no_input_block(!policy.block);
+        self.turn_on_privacy(String::new()).await;
+        crate::mtec_remote::set_overlay_no_input_block(false);
     }
 
     fn try_sub_camera_displays(&mut self) {

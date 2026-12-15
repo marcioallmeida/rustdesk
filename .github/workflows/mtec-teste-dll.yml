@@ -1,0 +1,20 @@
+name: Teste da DLL da tela Em manutencao
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [mtec-1.5.3]
+    paths:
+      - 'mtec/TopMostWindow/**'
+      - '.github/workflows/mtec-teste-dll.yml'
+      - '.github/workflows/third-party-RustDeskTempTopMostWindow.yml'
+
+jobs:
+  dll:
+    uses: ./.github/workflows/third-party-RustDeskTempTopMostWindow.yml
+    with:
+      upload-artifact: true
+      target: windows-2022
+      configuration: Release
+      platform: x64
+      target_version: Windows10

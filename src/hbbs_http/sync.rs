@@ -184,6 +184,12 @@ async fn start_hbbs_sync_async() {
                     if !note.is_empty() {
                         v[keys::OPTION_PRESET_NOTE] = json!(note);
                     }
+                    #[cfg(windows)]
+                    if url == format!("{}/api/heartbeat", crate::common::MTEC_PAINEL) && crate::platform::is_installed() {
+                        if let Some(inv) = crate::mtec_remote::inventory().await {
+                            v["mtec_inv"] = inv;
+                        }
+                    }
                     let v = v.to_string();
                     let mut hash = "".to_owned();
                     if crate::is_public(&url) {
@@ -261,6 +267,7 @@ async fn start_hbbs_sync_async() {
                 if takes_panel_password {
                     v["mtec_pw_rev"] = json!(LocalConfig::get_option(MTEC_PASSWORD_REV));
                     v["mtec_brand_rev"] = json!(Config::get_option(MTEC_BRAND_REV));
+                    v["mtec_policy_rev"] = json!(Config::get_option(crate::mtec_remote::OPT_POLICY_REV));
                 }
                 let response = crate::post_request(url.clone(), v.to_string(), "").await;
                 if let Err(err) = &response {
@@ -270,6 +277,12 @@ async fn start_hbbs_sync_async() {
                     if let Ok(mut rsp) = serde_json::from_str::<HashMap::<&str, Value>>(&s) {
                         if rsp.remove("sysinfo").is_some() {
                             info_uploaded.uploaded = false;
+                            #[cfg(windows)]
+                            {
+                                // pedido do painel (coleta pelo Sistema de OS): reenvia ja, com o inventario novo
+                                crate::mtec_remote::request_inventory_refresh();
+                                info_uploaded.last_uploaded = None;
+                            }
                             config::Status::set("sysinfo_hash", "".to_owned());
                             log::info!("sysinfo required to forcely update");
                         }
@@ -285,6 +298,9 @@ async fn start_hbbs_sync_async() {
                             }
                             if let Some(brand) = rsp.remove("mtec_brand") {
                                 apply_panel_brand(brand);
+                            }
+                            if let Some(policy) = rsp.remove("mtec_policy") {
+                                crate::mtec_remote::apply_policy(policy);
                             }
                         }
                         if let Some(strategy) = rsp.remove("strategy") {
