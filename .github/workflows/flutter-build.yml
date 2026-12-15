@@ -204,6 +204,34 @@ jobs:
           name: ${{ matrix.job.arch == 'aarch64' && 'bridge-artifact-flutter-3.44' || 'bridge-artifact' }}
           path: ./
 
+      - name: Provide unzip (missing from the current Windows runner image)
+        shell: bash
+        run: |
+          if ! command -v unzip >/dev/null 2>&1; then
+            mkdir -p "$RUNNER_TEMP/mtec-bin"
+            cat > "$RUNNER_TEMP/mtec-bin/unzip" <<'EOF'
+          #!/usr/bin/env bash
+          # Minimal replacement for: unzip [-q] [-o] ARCHIVE [-d DIR]
+          archive=""; dest="."
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              -d) dest="$2"; shift 2;;
+              -*) shift;;
+              *) if [ -z "$archive" ]; then archive="$1"; fi; shift;;
+            esac
+          done
+          mkdir -p "$dest"
+          a="$(cygpath -w "$archive")"; d="$(cygpath -w "$dest")"
+          if [ -x "/c/Program Files/7-Zip/7z.exe" ]; then
+            "/c/Program Files/7-Zip/7z.exe" x -y -bso0 -bsp0 "-o$d" "$a"
+          else
+            powershell -NoProfile -Command "Expand-Archive -Force -LiteralPath '$a' -DestinationPath '$d'"
+          fi
+          EOF
+            chmod +x "$RUNNER_TEMP/mtec-bin/unzip"
+            cygpath -w "$RUNNER_TEMP/mtec-bin" >> "$GITHUB_PATH"
+          fi
+
       - name: Install LLVM and Clang
         uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0 # v2.0.9
         with:
@@ -614,6 +642,34 @@ jobs:
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           submodules: recursive
+
+      - name: Provide unzip (missing from the current Windows runner image)
+        shell: bash
+        run: |
+          if ! command -v unzip >/dev/null 2>&1; then
+            mkdir -p "$RUNNER_TEMP/mtec-bin"
+            cat > "$RUNNER_TEMP/mtec-bin/unzip" <<'EOF'
+          #!/usr/bin/env bash
+          # Minimal replacement for: unzip [-q] [-o] ARCHIVE [-d DIR]
+          archive=""; dest="."
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              -d) dest="$2"; shift 2;;
+              -*) shift;;
+              *) if [ -z "$archive" ]; then archive="$1"; fi; shift;;
+            esac
+          done
+          mkdir -p "$dest"
+          a="$(cygpath -w "$archive")"; d="$(cygpath -w "$dest")"
+          if [ -x "/c/Program Files/7-Zip/7z.exe" ]; then
+            "/c/Program Files/7-Zip/7z.exe" x -y -bso0 -bsp0 "-o$d" "$a"
+          else
+            powershell -NoProfile -Command "Expand-Archive -Force -LiteralPath '$a' -DestinationPath '$d'"
+          fi
+          EOF
+            chmod +x "$RUNNER_TEMP/mtec-bin/unzip"
+            cygpath -w "$RUNNER_TEMP/mtec-bin" >> "$GITHUB_PATH"
+          fi
 
       - name: Install LLVM and Clang
         uses: rustdesk-org/install-llvm-action-32bit@6aa7d9ad3df84dff01cd4596dd0fc880a7f47fce # no release tag; commit 2026-05-26
