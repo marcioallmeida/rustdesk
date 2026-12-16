@@ -649,11 +649,6 @@ class _PermissionCheckerState extends State<PermissionChecker> {
                     ? () => showScamWarning(context, serverModel)
                     : serverModel.toggleService),
           PermissionRow(
-            translate("Input Control"),
-            serverModel.inputOk,
-            serverModel.toggleInput,
-          ),
-          PermissionRow(
             translate("Transfer file"),
             serverModel.fileOk,
             serverModel.toggleFile,
