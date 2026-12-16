@@ -4,18 +4,23 @@
 //! - Ao entrar um acesso remoto, o computador mostra a tela "Em manutencao" (modo de privacidade,
 //!   com a DLL propria em `mtec/TopMostWindow`): texto e logo vem de arquivos gravados ao lado da DLL.
 //! - O inventario (`mtec_inv`) segue com os dados do computador e e pedido pelo painel, a pedido do
-//!   Sistema de OS. Le so informacoes do computador, com um script fixo (nada vem de fora).
+//!   Sistema de OS. Le so informacoes do computador, direto das funcoes do Windows.
 
 use hbb_common::{base64, config::Config, log, tokio};
 use serde_json::{json, Value};
 use std::{
-    io::Read,
-    process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
         Mutex,
     },
     time::{Duration, Instant},
+};
+use winapi::um::{
+    fileapi::{CreateFileW, OPEN_EXISTING},
+    handleapi::{CloseHandle, INVALID_HANDLE_VALUE},
+    ioapiset::DeviceIoControl,
+    sysinfoapi::GetSystemFirmwareTable,
+    winnt::{FILE_SHARE_READ, FILE_SHARE_WRITE, HANDLE},
 };
 
 pub const OPT_POLICY: &str = "mtec-policy";
@@ -25,7 +30,6 @@ const OVERLAY_TEXT_FILE: &str = "mtec_overlay.txt";
 const OVERLAY_LOGO_FILE: &str = "mtec_overlay_logo.png";
 const DEFAULT_TEXT: &str = "Em manuten\u{e7}\u{e3}o";
 const INVENTORY_CACHE: Duration = Duration::from_secs(15 * 60);
-const INVENTORY_TIMEOUT: Duration = Duration::from_secs(40);
 
 /// Politica da tela "Em manutencao" definida no painel do cliente.
 #[derive(Clone, Debug)]
@@ -127,6 +131,9 @@ pub fn overlay_no_input_block() -> bool {
 
 // ------------------------------------------------------------------------------------------
 // Inventario
+//
+// Lido direto das funcoes do Windows (SMBIOS, discos e interfaces de rede): nenhum outro programa
+// e executado.
 // ------------------------------------------------------------------------------------------
 
 static INVENTORY: Mutex<Option<(Instant, Value)>> = Mutex::new(None);
@@ -137,125 +144,225 @@ pub fn request_inventory_refresh() {
     INVENTORY_FORCE.store(true, Ordering::SeqCst);
 }
 
-const INVENTORY_SCRIPT: &str = r#"
-$ErrorActionPreference = 'SilentlyContinue'
-[Console]::OutputEncoding = [Text.Encoding]::UTF8
-function G($c, $f) { try { if ($f) { @(Get-WmiObject -Class $c -Filter $f) } else { @(Get-WmiObject -Class $c) } } catch { @() } }
-function L($t) {
-    if ($t -eq $null) { return '' }
-    $s = ([string]$t).Trim()
-    if ($s -match '^(To Be Filled By O\.E\.M\.|Default string|System Serial Number|Not Specified|Not Applicable|None|0|N/A|O\.E\.M\.)$') { return '' }
-    return ($s -replace '[\r\n=]', ' ')
-}
-function T($b) {
-    if (-not $b) { return '' }
-    $g = [math]::Round([double]$b / 1000000000)
-    if ($g -ge 1000) { return (([string][math]::Round($g / 1000, 1)).Replace(',', '.') + ' TB') }
-    return ([string]$g + ' GB')
-}
-$cs = @(G 'Win32_ComputerSystem')[0]
-$bios = @(G 'Win32_BIOS')[0]
-$d = @()
-$fis = @()
-try { $fis = @(Get-WmiObject -Namespace 'root\Microsoft\Windows\Storage' -Class MSFT_PhysicalDisk) } catch { }
-if ($fis.Count -gt 0) {
-    foreach ($f in $fis) {
-        if ($f.BusType -eq 7) { continue }
-        $t = ''
-        if ($f.MediaType -eq 4) { $t = 'SSD' } elseif ($f.MediaType -eq 3) { $t = 'HDD' }
-        if ($f.BusType -eq 17) { $t = 'SSD NVMe' }
-        $d += (($t + ' ' + (T $f.Size)).Trim())
-    }
-} else {
-    foreach ($f in (G 'Win32_DiskDrive')) {
-        if ($f.InterfaceType -eq 'USB' -or $f.MediaType -match 'Removable|External') { continue }
-        $t = ''
-        if ($f.Model -match 'SSD|Solid') { $t = 'SSD' }
-        $d += (($t + ' ' + (T $f.Size)).Trim())
+/// Limpa textos que os fabricantes deixam sem preencher.
+fn clean_field(value: &str) -> String {
+    let s: String = value
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(150)
+        .collect();
+    let s = s.trim();
+    const EMPTY: [&str; 8] = [
+        "to be filled by o.e.m.",
+        "default string",
+        "system serial number",
+        "not specified",
+        "not applicable",
+        "none",
+        "0",
+        "o.e.m.",
+    ];
+    if EMPTY.iter().any(|e| s.eq_ignore_ascii_case(e)) {
+        String::new()
+    } else {
+        s.to_owned()
     }
 }
-$cfgs = @(G 'Win32_NetworkAdapterConfiguration' 'IPEnabled=True')
-$p = $cfgs | Where-Object { $_.DefaultIPGateway } | Select-Object -First 1
-if (-not $p) { $p = $cfgs | Select-Object -First 1 }
-$ip = ''
-$mac = ''
-if ($p) {
-    $mac = [string]$p.MACAddress
-    $ip = [string]($p.IPAddress | Where-Object { $_ -match '^\d{1,3}(\.\d{1,3}){3}$' } | Select-Object -First 1)
+
+/// Fabricante, modelo e numero de serie, da tabela SMBIOS (registro do tipo 1).
+fn system_info() -> Option<(String, String, String)> {
+    const RSMB: u32 = 0x5253_4D42; // 'RSMB'
+    let size = unsafe { GetSystemFirmwareTable(RSMB, 0, std::ptr::null_mut(), 0) };
+    if size <= 8 || size > 1_000_000 {
+        return None;
+    }
+    let mut buf = vec![0u8; size as usize];
+    let read = unsafe { GetSystemFirmwareTable(RSMB, 0, buf.as_mut_ptr() as _, size) };
+    if read == 0 || read > size {
+        return None;
+    }
+    // cabecalho de 8 bytes (RawSMBIOSData) e depois as estruturas
+    let table = &buf[8..read as usize];
+    let mut pos = 0usize;
+    while pos + 4 <= table.len() {
+        let kind = table[pos];
+        let len = table[pos + 1] as usize;
+        if len < 4 || pos + len > table.len() {
+            break;
+        }
+        // depois da parte fixa vem os textos, terminados por dois zeros
+        let mut end = pos + len;
+        while end + 1 < table.len() && !(table[end] == 0 && table[end + 1] == 0) {
+            end += 1;
+        }
+        if kind == 1 && len >= 8 {
+            let strings: Vec<&[u8]> = table[pos + len..end].split(|b| *b == 0).collect();
+            let text = |offset: usize| -> String {
+                let index = table[pos + offset] as usize;
+                if index == 0 || index > strings.len() {
+                    return String::new();
+                }
+                clean_field(&String::from_utf8_lossy(strings[index - 1]))
+            };
+            return Some((text(4), text(5), text(7)));
+        }
+        if kind == 127 {
+            break;
+        }
+        pos = end + 2;
+    }
+    None
 }
-Write-Output ('fabricante=' + (L $cs.Manufacturer))
-Write-Output ('modelo=' + (L $cs.Model))
-Write-Output ('numero_serie=' + (L $bios.SerialNumber))
-Write-Output ('armazenamento=' + (L ($d -join ' + ')))
-Write-Output ('ip_address=' + (L $ip))
-Write-Output ('mac_address=' + (L $mac))
-"#;
+
+/// Consulta um disco (sem abrir o conteudo: acesso zero).
+fn query_disk(handle: HANDLE, code: u32, input: &[u8], output: &mut [u8]) -> usize {
+    let mut returned: u32 = 0;
+    let ok = unsafe {
+        DeviceIoControl(
+            handle,
+            code,
+            if input.is_empty() {
+                std::ptr::null_mut()
+            } else {
+                input.as_ptr() as _
+            },
+            input.len() as u32,
+            output.as_mut_ptr() as _,
+            output.len() as u32,
+            &mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        0
+    } else {
+        returned as usize
+    }
+}
+
+/// Descricao de um disco fixo ("SSD NVMe 512 GB"), ou `None` (nao existe, USB, removivel, virtual).
+fn disk_description(index: u32) -> Option<String> {
+    const IOCTL_DISK_GET_DRIVE_GEOMETRY_EX: u32 = 0x0007_00A0;
+    const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x002D_1400;
+    let name: Vec<u16> = format!("\\\\.\\PhysicalDrive{}", index)
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    let handle = unsafe {
+        CreateFileW(
+            name.as_ptr(),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            std::ptr::null_mut(),
+            OPEN_EXISTING,
+            0,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    // STORAGE_PROPERTY_QUERY { PropertyId, QueryType = 0 }
+    let mut device = [0u8; 1024];
+    let device_len = query_disk(
+        handle,
+        IOCTL_STORAGE_QUERY_PROPERTY,
+        &[0u8; 12],
+        &mut device,
+    );
+    let mut penalty_query = [0u8; 12];
+    penalty_query[0] = 7; // StorageDeviceSeekPenaltyProperty
+    let mut penalty = [0u8; 12];
+    let penalty_len = query_disk(
+        handle,
+        IOCTL_STORAGE_QUERY_PROPERTY,
+        &penalty_query,
+        &mut penalty,
+    );
+    let mut geometry = [0u8; 256];
+    let geometry_len = query_disk(handle, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, &[], &mut geometry);
+    unsafe {
+        CloseHandle(handle);
+    }
+
+    let (removable, bus) = if device_len >= 32 {
+        let mut bus = [0u8; 4];
+        bus.copy_from_slice(&device[28..32]);
+        (device[10] != 0, u32::from_le_bytes(bus))
+    } else {
+        (false, 0)
+    };
+    // 7 = USB, 14 = virtual, 15 = disco virtual em arquivo
+    if removable || bus == 7 || bus == 14 || bus == 15 {
+        return None;
+    }
+    if geometry_len < 32 {
+        return None;
+    }
+    let mut size = [0u8; 8];
+    size.copy_from_slice(&geometry[24..32]); // DISK_GEOMETRY_EX.DiskSize
+    let gb = (u64::from_le_bytes(size) as f64 / 1_000_000_000.0).round();
+    if gb < 1.0 {
+        return None;
+    }
+    let size_text = if gb >= 1000.0 {
+        format!("{} TB", (gb / 100.0).round() / 10.0)
+    } else {
+        format!("{} GB", gb)
+    };
+    let kind = if bus == 17 {
+        "SSD NVMe"
+    } else if penalty_len >= 9 && penalty[8] == 0 {
+        "SSD"
+    } else if penalty_len >= 9 {
+        "HDD"
+    } else {
+        ""
+    };
+    Some(format!("{} {}", kind, size_text).trim().to_owned())
+}
+
+/// IP e MAC da interface usada para sair para a rede.
+fn network_info() -> (String, String) {
+    // "conectar" um UDP so escolhe a rota: nada e enviado
+    let local = std::net::UdpSocket::bind("0.0.0.0:0")
+        .and_then(|socket| {
+            socket.connect("8.8.8.8:80")?;
+            socket.local_addr()
+        })
+        .ok();
+    let Some(std::net::IpAddr::V4(ip)) = local.map(|a| a.ip()) else {
+        return (String::new(), String::new());
+    };
+    let mut mac = String::new();
+    for interface in default_net::get_interfaces() {
+        if interface.ipv4.iter().any(|x| x.addr == ip) {
+            if let Some(address) = interface.mac_addr {
+                mac = address.address().to_uppercase();
+            }
+            break;
+        }
+    }
+    (ip.to_string(), mac)
+}
 
 fn read_inventory() -> Option<Value> {
-    use std::os::windows::process::CommandExt;
-    // -EncodedCommand: o script segue em UTF-16 base64, sem problema de aspas
-    let utf16: Vec<u8> = INVENTORY_SCRIPT
-        .encode_utf16()
-        .flat_map(|u| u.to_le_bytes())
-        .collect();
-    let encoded = base64::encode(&utf16);
-    let mut child = Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-EncodedCommand",
-            encoded.as_str(),
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-        .spawn()
-        .ok()?;
-    let mut stdout = child.stdout.take()?;
-    // le a saida em outra linha de execucao para poder cortar se o PowerShell travar
-    let reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stdout.read_to_end(&mut buf);
-        buf
-    });
-    let begin = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) => {
-                if begin.elapsed() > INVENTORY_TIMEOUT {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    log::warn!("inventory script timed out");
-                    return None;
-                }
-                std::thread::sleep(Duration::from_millis(200));
-            }
-            Err(_) => return None,
-        }
-    }
-    let output = reader.join().ok()?;
-    let text = String::from_utf8_lossy(&output);
     let mut inv = serde_json::Map::new();
-    for line in text.lines() {
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        let key = key.trim();
-        let value = value.trim();
-        if value.is_empty() {
-            continue;
+    let mut put = |key: &str, value: String| {
+        if !value.is_empty() {
+            inv.insert(key.to_owned(), Value::String(value));
         }
-        if matches!(
-            key,
-            "fabricante" | "modelo" | "numero_serie" | "armazenamento" | "ip_address" | "mac_address"
-        ) {
-            inv.insert(key.to_owned(), Value::String(value.chars().take(150).collect()));
-        }
+    };
+    if let Some((manufacturer, model, serial)) = system_info() {
+        put("fabricante", manufacturer);
+        put("modelo", model);
+        put("numero_serie", serial);
     }
+    let disks: Vec<String> = (0..16).filter_map(disk_description).collect();
+    put("armazenamento", clean_field(&disks.join(" + ")));
+    let (ip, mac) = network_info();
+    put("ip_address", ip);
+    put("mac_address", mac);
     if inv.is_empty() {
         None
     } else {
