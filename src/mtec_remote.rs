@@ -24,11 +24,14 @@ use winapi::um::{
 };
 
 pub const OPT_POLICY: &str = "mtec-policy";
-pub const OPT_POLICY_REV: &str = "mtec-policy-rev";
+// "2": a politica ganhou a transparencia; o programa atualizado pede a politica de novo ao painel
+pub const OPT_POLICY_REV: &str = "mtec-policy-rev2";
 
 const OVERLAY_TEXT_FILE: &str = "mtec_overlay.txt";
 const OVERLAY_LOGO_FILE: &str = "mtec_overlay_logo.png";
 const DEFAULT_TEXT: &str = "Em manuten\u{e7}\u{e3}o";
+const DEFAULT_TRANSPARENCY: u64 = 50;
+const MAX_TRANSPARENCY: u64 = 90;
 const INVENTORY_CACHE: Duration = Duration::from_secs(15 * 60);
 
 /// Politica da tela "Em manutencao" definida no painel do cliente.
@@ -37,6 +40,8 @@ pub struct Policy {
     pub text: String,
     /// bloqueia teclado e mouse de quem esta no computador enquanto a tela aparece
     pub block: bool,
+    /// transparencia do fundo escuro, em %: 0 = preto, 90 = quase sem escurecer
+    pub transparency: u64,
 }
 
 /// Politica da tela automatica, ou `None` (desligada, ou o painel ainda nao informou nada).
@@ -54,7 +59,15 @@ pub fn screen_policy() -> Policy {
     Policy {
         text: clean_text(v["text"].as_str().unwrap_or("")),
         block: v["block"].as_bool().unwrap_or(true),
+        transparency: clean_transparency(&v["transparency"]),
     }
+}
+
+fn clean_transparency(value: &Value) -> u64 {
+    value
+        .as_u64()
+        .unwrap_or(DEFAULT_TRANSPARENCY)
+        .min(MAX_TRANSPARENCY)
 }
 
 fn stored_policy() -> Value {
@@ -75,7 +88,7 @@ fn clean_text(text: &str) -> String {
     }
 }
 
-/// Guarda a politica recebida: `{"on", "text", "block", "rev"}`. A versao so e gravada se tudo veio certo.
+/// Guarda a politica recebida: `{"on", "text", "block", "transparency", "rev"}`. A versao so e gravada se tudo veio certo.
 pub fn apply_policy(data: Value) {
     let (Some(on), Some(rev)) = (data["on"].as_bool(), data["rev"].as_str()) else {
         return;
@@ -87,13 +100,14 @@ pub fn apply_policy(data: Value) {
         "on": on,
         "text": clean_text(data["text"].as_str().unwrap_or("")),
         "block": data["block"].as_bool().unwrap_or(true),
+        "transparency": clean_transparency(&data["transparency"]),
     });
     Config::set_option(OPT_POLICY.to_owned(), stored.to_string());
     Config::set_option(OPT_POLICY_REV.to_owned(), rev.to_owned());
     log::info!("maintenance screen policy updated by the panel");
 }
 
-/// Grava, ao lado do programa, o que a DLL desenha: texto e logo do cliente.
+/// Grava, ao lado do programa, o que a DLL desenha: texto, logo do cliente e escurecimento.
 pub fn prepare_overlay(policy: &Policy) {
     let Ok(exe) = std::env::current_exe() else {
         return;
@@ -114,10 +128,13 @@ pub fn prepare_overlay(policy: &Policy) {
     if !has_logo {
         let _ = std::fs::remove_file(&logo_path);
     }
+    // opacidade do preto, de 0 a 255, a partir da transparencia em %
+    let alpha = ((100 - policy.transparency.min(MAX_TRANSPARENCY)) * 255 + 50) / 100;
     let content = format!(
-        "{}\n{}\n",
+        "{}\n{}\n{}\n",
         policy.text,
-        if has_logo { OVERLAY_LOGO_FILE } else { "" }
+        if has_logo { OVERLAY_LOGO_FILE } else { "" },
+        alpha
     );
     if let Err(e) = std::fs::write(dir.join(OVERLAY_TEXT_FILE), content) {
         log::warn!("failed to write the maintenance screen file: {}", e);

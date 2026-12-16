@@ -337,8 +337,12 @@ class MtecHelpCard extends StatelessWidget {
                 height: 36,
                 child: OutlinedButton(
                   onPressed: onPressed,
+                  // no modo claro o tema pinta o fundo do botao de cinza claro:
+                  // o texto branco sumia, entao ali o botao e branco com texto azul
                   style: OutlinedButton.styleFrom(
-                    foregroundColor: Colors.white,
+                    backgroundColor: mtecIsDark(context) ? null : Colors.white,
+                    foregroundColor:
+                        mtecIsDark(context) ? Colors.white : kMtecBlueDark,
                     side: const BorderSide(color: Colors.white, width: 1.3),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(9),

@@ -189,7 +189,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                     ),
                   ),
                 ),
-                // Aviso de autoria do RustDesk, mantido no rodape.
+                // "Desenvolvido por MTecnologia"; a autoria do RustDesk segue em Sobre.
                 if (bind.isCustomClient())
                   Padding(
                     padding: const EdgeInsets.only(bottom: 8),

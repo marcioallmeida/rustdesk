@@ -242,8 +242,9 @@ void ShowBitmapLoaderErrorMsg(const TCHAR* msg, EBitmapLoader code, const TCHAR*
 // ---------------------------------------------------------------------------------------------
 // GestaoTI Remote: tela "Em manutencao".
 // O programa grava, ao lado desta DLL, o arquivo mtec_overlay.txt (UTF-8):
-//   linha 1 = texto mostrado; linha 2 = nome do arquivo do logo (PNG, na mesma pasta).
-// A janela fica escurecida (preto a 50%) com o logo e o texto no centro. Se o desenho com
+//   linha 1 = texto mostrado; linha 2 = nome do arquivo do logo (PNG, na mesma pasta);
+//   linha 3 = opacidade do preto, de 0 a 255 (padrao 128, ou 50%).
+// A janela fica escurecida com o logo e o texto no centro. Se o desenho com
 // transparencia por pixel falhar, volta ao escurecimento uniforme (sem texto).
 // ---------------------------------------------------------------------------------------------
 static bool g_perPixelOverlay = false;
@@ -281,8 +282,9 @@ static std::wstring Utf8ToWide(const std::string& s)
 	return w;
 }
 
-static void ReadOverlayConfig(std::wstring& text, std::wstring& logoPath)
+static void ReadOverlayConfig(std::wstring& text, std::wstring& logoPath, BYTE& alpha)
 {
+	alpha = 128;
 	text = L"Em manuten\u00e7\u00e3o";
 	logoPath.clear();
 
@@ -310,9 +312,9 @@ static void ReadOverlayConfig(std::wstring& text, std::wstring& logoPath)
 	{
 		start = 3;
 	}
-	std::string lines[2];
+	std::string lines[3];
 	int idx = 0;
-	for (DWORD i = start; i < got && idx < 2; ++i)
+	for (DWORD i = start; i < got && idx < 3; ++i)
 	{
 		const char c = buf[i];
 		if (c == '\n')
@@ -333,6 +335,16 @@ static void ReadOverlayConfig(std::wstring& text, std::wstring& logoPath)
 		text = t;
 	}
 	const std::wstring name = Utf8ToWide(lines[1]);
+	// minimo de 25 (cerca de 10%): com zero a janela deixaria de receber o mouse
+	if (!lines[2].empty() && lines[2].size() <= 3 && lines[2].find_first_not_of("0123456789") == std::string::npos)
+	{
+		int value = 0;
+		for (const char d : lines[2])
+		{
+			value = value * 10 + (d - '0');
+		}
+		alpha = static_cast<BYTE>(value < 25 ? 25 : (value > 255 ? 255 : value));
+	}
 	// so o nome do arquivo, na pasta da DLL
 	if (!name.empty() && name.find_first_of(L"\\/:") == std::wstring::npos)
 	{
@@ -356,7 +368,8 @@ static bool RenderOverlay(HWND hwnd)
 
 	std::wstring text;
 	std::wstring logoPath;
-	ReadOverlayConfig(text, logoPath);
+	BYTE alpha = 128;
+	ReadOverlayConfig(text, logoPath, alpha);
 
 	HDC hdcScreen = GetDC(nullptr);
 	if (!hdcScreen)
@@ -394,7 +407,7 @@ static bool RenderOverlay(HWND hwnd)
 		if (canvas.GetLastStatus() == Gdiplus::Ok)
 		{
 			Gdiplus::Graphics g(&canvas);
-			g.Clear(Gdiplus::Color(128, 0, 0, 0));
+			g.Clear(Gdiplus::Color(alpha, 0, 0, 0));
 			g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
 			g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
 			g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAlias);
@@ -553,7 +566,11 @@ static void PaintOverlay(HWND hwnd)
 	const bool perPixel = RenderOverlay(hwnd);
 	if (!perPixel)
 	{
-		if (FALSE == SetLayeredWindowAttributes(hwnd, 0, 128, LWA_ALPHA))
+		std::wstring text;
+		std::wstring logoPath;
+		BYTE alpha = 128;
+		ReadOverlayConfig(text, logoPath, alpha);
+		if (FALSE == SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA))
 		{
 			OverlayLog(L"SetLayeredWindowAttributes falhou, codigo %lu", GetLastError());
 		}
@@ -1154,7 +1171,7 @@ VOID OnPaintGdiPlus(HWND hwnd, HDC hdc)
 		return;
 	}
 
-	// modo uniforme: so preto; a opacidade de 50% vem de SetLayeredWindowAttributes
+	// modo uniforme: so preto; a opacidade vem de SetLayeredWindowAttributes
 	Gdiplus::Graphics graphics(hdc);
 	graphics.Clear(Gdiplus::Color::Black);
 }
