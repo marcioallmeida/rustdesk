@@ -3,6 +3,8 @@
 #include "pch.h"
 
 #include <algorithm>
+#include <cstdarg>
+#include <string>
 #include <tchar.h>
 #include <memory>
 #include <type_traits>
@@ -138,6 +140,9 @@ HWND FailCreatedWindow(HWND hwnd, const TCHAR* caption);
 void SetPrivacyWindowsVisible(bool visible);
 void DebugLogLastError(const TCHAR* caption);
 DWORD FinishPrivacyThread(DWORD result);
+static void OverlayLog(const wchar_t* format, ...);
+static void PaintOverlay(HWND hwnd);
+static void ShowPrivacyWindow(HWND hwnd);
 
 LRESULT CALLBACK TrashParentWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
@@ -205,6 +210,7 @@ void ShowErrorMsg(const TCHAR* caption)
 	FormatMessage(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
 		NULL, code, MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT),
 		msg, (sizeof(msg) / sizeof(msg[0])), NULL);
+	OverlayLog(L"erro em %s, codigo 0x%x", caption, code);
 
 #ifdef WINDOWINJECTION_EXPORTS
 	TCHAR buf[1024] = { 0, };
@@ -491,6 +497,80 @@ static bool RenderOverlay(HWND hwnd)
 	return updated != FALSE;
 }
 
+// GestaoTI Remote: registro para diagnostico, em C:\Users\Public\Documents\gestaoti_overlay.log
+// (recomecado a cada vez que a DLL e carregada)
+static void OverlayLogOpen(DWORD disposition, const char* line, DWORD len)
+{
+	wchar_t base[MAX_PATH] = { 0, };
+	DWORD n = GetEnvironmentVariableW(L"PUBLIC", base, MAX_PATH);
+	if (n == 0 || n >= MAX_PATH)
+	{
+		return;
+	}
+	const std::wstring path = std::wstring(base, n) + L"\\Documents\\gestaoti_overlay.log";
+	HANDLE h = CreateFileW(path.c_str(), disposition == CREATE_ALWAYS ? GENERIC_WRITE : FILE_APPEND_DATA,
+		FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, disposition, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (h == INVALID_HANDLE_VALUE)
+	{
+		return;
+	}
+	if (len > 0)
+	{
+		DWORD written = 0;
+		(void)WriteFile(h, line, len, &written, nullptr);
+	}
+	CloseHandle(h);
+}
+
+static void OverlayLog(const wchar_t* format, ...)
+{
+	const DWORD lastError = GetLastError();
+	wchar_t text[512] = { 0, };
+	va_list args;
+	va_start(args, format);
+	_vsnwprintf_s(text, _countof(text), _TRUNCATE, format, args);
+	va_end(args);
+
+	SYSTEMTIME t;
+	GetLocalTime(&t);
+	wchar_t line[600] = { 0, };
+	_snwprintf_s(line, _countof(line), _TRUNCATE, L"%04u-%02u-%02u %02u:%02u:%02u.%03u %s\r\n",
+		t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, text);
+
+	char utf8[1800] = { 0, };
+	const int len = WideCharToMultiByte(CP_UTF8, 0, line, -1, utf8, sizeof(utf8), nullptr, nullptr);
+	if (len > 1)
+	{
+		OverlayLogOpen(OPEN_ALWAYS, utf8, static_cast<DWORD>(len - 1));
+	}
+	SetLastError(lastError);
+}
+
+// Desenha o aviso; se nao der, escurece a tela de modo uniforme.
+static void PaintOverlay(HWND hwnd)
+{
+	const ULONGLONG begin = GetTickCount64();
+	const bool perPixel = RenderOverlay(hwnd);
+	if (!perPixel)
+	{
+		if (FALSE == SetLayeredWindowAttributes(hwnd, 0, 128, LWA_ALPHA))
+		{
+			OverlayLog(L"SetLayeredWindowAttributes falhou, codigo %lu", GetLastError());
+		}
+		InvalidateRect(hwnd, nullptr, TRUE);
+	}
+	OverlayLog(L"desenho %s em %llu ms", perPixel ? L"com aviso" : L"uniforme", GetTickCount64() - begin);
+}
+
+// A janela aparece antes do desenho: o programa espera pouco tempo por ela, e o primeiro
+// desenho (fontes e logo) pode demorar em computadores lentos.
+static void ShowPrivacyWindow(HWND hwnd)
+{
+	ShowWindow(hwnd, SW_SHOW);
+	OverlayLog(L"janela mostrada, visivel=%d", IsWindowVisible(hwnd) ? 1 : 0);
+	PaintOverlay(hwnd);
+}
+
 HWND CreateWin(HMODULE hModule, UINT zbid, const TCHAR* title, const TCHAR* classname, const RECT& monitorRect)
 {
 	HINSTANCE hInstance = hModule;
@@ -603,15 +683,8 @@ HWND CreateWin(HMODULE hModule, UINT zbid, const TCHAR* title, const TCHAR* clas
 		return FailCreatedWindow(hwnd, _T("SetWindowLong"));
 	}
 
-	// GestaoTI Remote: tela escurecida a 50% com o aviso "Em manutencao" (transparencia por pixel).
-	// Se nao der, escurece de modo uniforme.
-	if (!RenderOverlay(hwnd))
-	{
-		if (FALSE == SetLayeredWindowAttributes(hwnd, 0, 128, LWA_ALPHA))
-		{
-			return FailCreatedWindow(hwnd, _T("SetLayeredWindowAttributes"));
-		}
-	}
+	// GestaoTI Remote: o aviso e desenhado ao mostrar a janela (ShowPrivacyWindow); ate la ela
+	// e transparente.
 
 	// Keep the privacy overlay visible when taskbar Peek previews another window.
 	// Do not use DWMWA_CLOAK here because it hides the privacy window itself.
@@ -622,7 +695,10 @@ HWND CreateWin(HMODULE hModule, UINT zbid, const TCHAR* title, const TCHAR* clas
 
 	if (IsWindowsVersionOrGreater(10, 0, 19041, 0, 0) == TRUE)
 	{
-		(void)SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+		if (FALSE == SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE))
+		{
+			OverlayLog(L"SetWindowDisplayAffinity falhou, codigo %lu", GetLastError());
+		}
 	}
 
 	if (FALSE == UpdateWindow(hwnd))
@@ -757,11 +833,14 @@ void SetPrivacyWindowsVisible(bool visible)
 	}
 	for (auto hwnd : g_hwnds)
 	{
-		if (visible && g_perPixelOverlay)
+		if (visible)
 		{
-			(void)RenderOverlay(hwnd);
+			ShowPrivacyWindow(hwnd);
 		}
-		ShowWindow(hwnd, visible ? SW_SHOW : SW_HIDE);
+		else
+		{
+			ShowWindow(hwnd, SW_HIDE);
+		}
 	}
 }
 
@@ -779,9 +858,9 @@ bool ResizePrivacyWindow(HWND hwnd, const RECT& monitorRect)
 		ShowErrorMsg(_T("SetWindowPos"));
 		return false;
 	}
-	if (g_perPixelOverlay)
+	if (FALSE != IsWindowVisible(hwnd))
 	{
-		(void)RenderOverlay(hwnd);
+		PaintOverlay(hwnd);
 	}
 	InvalidateRect(hwnd, nullptr, TRUE);
 	return true;
@@ -847,7 +926,7 @@ bool CreatePrivacyWindows(HMODULE hModule, UINT zbid, bool showWindows)
 		}
 		if (showWindows)
 		{
-			ShowWindow(hwnd, SW_SHOW);
+			ShowPrivacyWindow(hwnd);
 		}
 		g_hwnds.push_back(hwnd);
 	}
@@ -893,7 +972,7 @@ bool RefreshPrivacyWindows(HMODULE hModule, UINT zbid)
 		}
 		if (showWindows)
 		{
-			ShowWindow(hwnd, SW_SHOW);
+			ShowPrivacyWindow(hwnd);
 		}
 		g_hwnds.push_back(hwnd);
 	}
@@ -920,6 +999,7 @@ bool HandlePrivacyThreadMessage(UINT message)
 		(void)RefreshPrivacyWindows(g_module, g_zbid);
 		return true;
 	case WM_RUSTDESK_SHOW_WINDOWS:
+		OverlayLog(L"pedido para mostrar");
 		SetPrivacyWindowsVisible(true);
 		return true;
 	case WM_RUSTDESK_HIDE_WINDOWS:
@@ -944,6 +1024,9 @@ DWORD FinishPrivacyThread(DWORD result)
 DWORD WINAPI UwU(LPVOID lpParam)
 {
 	g_module = reinterpret_cast<HMODULE>(lpParam);
+
+	OverlayLogOpen(CREATE_ALWAYS, "", 0);
+	OverlayLog(L"DLL carregada");
 
 	MSG msg;
 	PeekMessage(&msg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
@@ -987,8 +1070,10 @@ DWORD WINAPI UwU(LPVOID lpParam)
 
 	if (!CreatePrivacyWindows(g_module, g_zbid, false))
 	{
+		OverlayLog(L"nenhuma janela criada");
 		return FinishPrivacyThread(0);
 	}
+	OverlayLog(L"janelas criadas: %u", static_cast<unsigned int>(g_hwnds.size()));
 
 #ifndef WINDOWINJECTION_EXPORTS
 	for (auto hwnd : g_hwnds)

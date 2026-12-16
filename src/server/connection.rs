@@ -2252,13 +2252,10 @@ impl Connection {
         {
             return;
         }
-        let Some(policy) = crate::mtec_remote::overlay_policy() else {
+        if crate::mtec_remote::overlay_policy().is_none() {
             return;
-        };
-        crate::mtec_remote::prepare_overlay(&policy);
-        crate::mtec_remote::set_overlay_no_input_block(!policy.block);
+        }
         self.turn_on_privacy(String::new()).await;
-        crate::mtec_remote::set_overlay_no_input_block(false);
     }
 
     fn try_sub_camera_displays(&mut self) {
@@ -5222,7 +5219,16 @@ impl Connection {
                 }
             }
 
+            // GestaoTI Remote: vale para a ativacao automatica e para a manual (barra da sessao)
+            #[cfg(windows)]
+            {
+                let policy = crate::mtec_remote::screen_policy();
+                crate::mtec_remote::prepare_overlay(&policy);
+                crate::mtec_remote::set_overlay_no_input_block(!policy.block);
+            }
             let turn_on_res = privacy_mode::turn_on_privacy(&impl_key, self.inner.id).await;
+            #[cfg(windows)]
+            crate::mtec_remote::set_overlay_no_input_block(false);
             match turn_on_res {
                 Some(Ok(res)) => {
                     if res {

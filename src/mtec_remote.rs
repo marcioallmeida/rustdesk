@@ -39,20 +39,26 @@ pub struct Policy {
     pub block: bool,
 }
 
-/// Politica ligada, ou `None` (desligada, ou o painel ainda nao informou nada).
+/// Politica da tela automatica, ou `None` (desligada, ou o painel ainda nao informou nada).
 pub fn overlay_policy() -> Option<Policy> {
-    let raw = Config::get_option(OPT_POLICY);
-    if raw.is_empty() {
-        return None;
-    }
-    let v: Value = serde_json::from_str(&raw).ok()?;
+    let v = stored_policy();
     if !v["on"].as_bool().unwrap_or(false) {
         return None;
     }
-    Some(Policy {
+    Some(screen_policy())
+}
+
+/// Texto e bloqueio da tela, mesmo com a automatica desligada (ativacao manual).
+pub fn screen_policy() -> Policy {
+    let v = stored_policy();
+    Policy {
         text: clean_text(v["text"].as_str().unwrap_or("")),
         block: v["block"].as_bool().unwrap_or(true),
-    })
+    }
+}
+
+fn stored_policy() -> Value {
+    serde_json::from_str(&Config::get_option(OPT_POLICY)).unwrap_or(Value::Null)
 }
 
 fn clean_text(text: &str) -> String {
