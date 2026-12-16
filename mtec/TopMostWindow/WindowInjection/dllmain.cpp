@@ -1085,11 +1085,6 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD  ulReasonForCall, LPVOID lpReserved
 	case DLL_PROCESS_ATTACH:
 		// Initialize once for each new process.
 		{
-			if (FALSE == DisableThreadLibraryCalls(hModule))
-			{
-				DebugLogLastError(_T("DisableThreadLibraryCalls"));
-			}
-
 			HANDLE thread = CreateThread(nullptr, 0, UwU, hModule, NULL, NULL);
 			if (thread)
 			{
