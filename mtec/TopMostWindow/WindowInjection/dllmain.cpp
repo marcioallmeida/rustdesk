@@ -244,10 +244,15 @@ void ShowBitmapLoaderErrorMsg(const TCHAR* msg, EBitmapLoader code, const TCHAR*
 // O programa grava, ao lado desta DLL, o arquivo mtec_overlay.txt (UTF-8):
 //   linha 1 = texto mostrado; linha 2 = nome do arquivo do logo (PNG, na mesma pasta);
 //   linha 3 = opacidade do preto, de 0 a 255 (padrao 128, ou 50%).
-// A janela fica escurecida com o logo e o texto no centro. Se o desenho com
-// transparencia por pixel falhar, volta ao escurecimento uniforme (sem texto).
+// Sao duas janelas por monitor, as duas do tipo que o Windows e a lupa (captura no Windows
+// antigo) conseguem esconder de quem acessa: a de fundo, preta com transparencia uniforme, e
+// sobre ela a do logo e texto, com o restante vazado por cor-chave. Nao usar
+// UpdateLayeredWindow (transparencia por pixel): antes do Windows 11 essa janela aparecia
+// tambem para quem estava acessando.
 // ---------------------------------------------------------------------------------------------
-static bool g_perPixelOverlay = false;
+// cor que fica vazada na janela do logo e texto (quase preta: a borda suavizada vira contorno)
+static const COLORREF OVERLAY_KEY_COLOR = RGB(1, 2, 3);
+static const TCHAR* OverlayContentClassName = _T("GestaoTIOverlayContentClass");
 
 static std::wstring OverlayDir()
 {
@@ -352,162 +357,141 @@ static void ReadOverlayConfig(std::wstring& text, std::wstring& logoPath, BYTE& 
 	}
 }
 
-static bool RenderOverlay(HWND hwnd)
+static void DrawOverlayContent(HDC target, int w, int h)
 {
-	RECT rc;
-	if (FALSE == GetWindowRect(hwnd, &rc))
-	{
-		return false;
-	}
-	const int w = rc.right - rc.left;
-	const int h = rc.bottom - rc.top;
-	if (w <= 0 || h <= 0)
-	{
-		return false;
-	}
-
 	std::wstring text;
 	std::wstring logoPath;
 	BYTE alpha = 128;
 	ReadOverlayConfig(text, logoPath, alpha);
 
-	HDC hdcScreen = GetDC(nullptr);
-	if (!hdcScreen)
-	{
-		return false;
-	}
-	HDC hdcMem = CreateCompatibleDC(hdcScreen);
+	HDC hdcMem = CreateCompatibleDC(target);
 	if (!hdcMem)
 	{
-		ReleaseDC(nullptr, hdcScreen);
-		return false;
+		return;
 	}
-
-	BITMAPINFO bi;
-	ZeroMemory(&bi, sizeof(bi));
-	bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-	bi.bmiHeader.biWidth = w;
-	bi.bmiHeader.biHeight = -h; // de cima para baixo
-	bi.bmiHeader.biPlanes = 1;
-	bi.bmiHeader.biBitCount = 32;
-	bi.bmiHeader.biCompression = BI_RGB;
-	void* bits = nullptr;
-	HBITMAP hbm = CreateDIBSection(hdcScreen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
-	if (!hbm || !bits)
+	HBITMAP hbm = CreateCompatibleBitmap(target, w, h);
+	if (!hbm)
 	{
 		DeleteDC(hdcMem);
-		ReleaseDC(nullptr, hdcScreen);
-		return false;
+		return;
 	}
 	HGDIOBJ oldBmp = SelectObject(hdcMem, hbm);
-
-	bool drawn = false;
+	const RECT all = { 0, 0, w, h };
+	HBRUSH key = CreateSolidBrush(OVERLAY_KEY_COLOR);
+	FillRect(hdcMem, &all, key);
+	DeleteObject(key);
 	{
-		Gdiplus::Bitmap canvas(w, h, w * 4, PixelFormat32bppPARGB, static_cast<BYTE*>(bits));
-		if (canvas.GetLastStatus() == Gdiplus::Ok)
+		Gdiplus::Graphics g(hdcMem);
+		g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+		g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+		g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAlias);
+
+		const Gdiplus::REAL fw = static_cast<Gdiplus::REAL>(w);
+		const Gdiplus::REAL fh = static_cast<Gdiplus::REAL>(h);
+
+		Gdiplus::REAL fontPx = fh / 16.0f;
+		if (fontPx < 24.0f)
 		{
-			Gdiplus::Graphics g(&canvas);
-			g.Clear(Gdiplus::Color(alpha, 0, 0, 0));
-			g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-			g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
-			g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAlias);
-
-			const Gdiplus::REAL fw = static_cast<Gdiplus::REAL>(w);
-			const Gdiplus::REAL fh = static_cast<Gdiplus::REAL>(h);
-
-			Gdiplus::REAL fontPx = fh / 16.0f;
-			if (fontPx < 24.0f)
-			{
-				fontPx = 24.0f;
-			}
-			Gdiplus::FontFamily segoe(L"Segoe UI");
-			const Gdiplus::FontFamily* family = (segoe.GetLastStatus() == Gdiplus::Ok) ? &segoe : Gdiplus::FontFamily::GenericSansSerif();
-			Gdiplus::Font font(family, fontPx, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-			Gdiplus::StringFormat fmt;
-			fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
-
-			Gdiplus::RectF layout(fw * 0.05f, 0.0f, fw * 0.9f, fh);
-			Gdiplus::RectF box;
-			g.MeasureString(text.c_str(), -1, &font, layout, &fmt, &box);
-
-			// logo (opcional)
-			Gdiplus::REAL logoW = 0.0f;
-			Gdiplus::REAL logoH = 0.0f;
-			std::unique_ptr<Gdiplus::Bitmap> logo;
-			if (!logoPath.empty())
-			{
-				logo.reset(new Gdiplus::Bitmap(logoPath.c_str()));
-				if (logo->GetLastStatus() == Gdiplus::Ok && logo->GetWidth() > 0 && logo->GetHeight() > 0)
-				{
-					const Gdiplus::REAL lw = static_cast<Gdiplus::REAL>(logo->GetWidth());
-					const Gdiplus::REAL lh = static_cast<Gdiplus::REAL>(logo->GetHeight());
-					Gdiplus::REAL ratio = (fw * 0.35f) / lw;
-					const Gdiplus::REAL ratioH = (fh * 0.20f) / lh;
-					if (ratioH < ratio)
-					{
-						ratio = ratioH;
-					}
-					if (ratio > 2.5f)
-					{
-						ratio = 2.5f;
-					}
-					logoW = lw * ratio;
-					logoH = lh * ratio;
-				}
-				else
-				{
-					logo.reset();
-				}
-			}
-
-			const Gdiplus::REAL gap = logo ? fontPx * 0.6f : 0.0f;
-			const Gdiplus::REAL totalH = logoH + gap + box.Height;
-			Gdiplus::REAL y = (fh - totalH) / 2.0f;
-			if (y < 0.0f)
-			{
-				y = 0.0f;
-			}
-			if (logo)
-			{
-				g.DrawImage(logo.get(), Gdiplus::RectF((fw - logoW) / 2.0f, y, logoW, logoH));
-			}
-			const Gdiplus::REAL ty = y + logoH + gap;
-			Gdiplus::SolidBrush shadow(Gdiplus::Color(170, 0, 0, 0));
-			Gdiplus::SolidBrush white(Gdiplus::Color(255, 255, 255, 255));
-			g.DrawString(text.c_str(), -1, &font, Gdiplus::RectF(layout.X + 2.0f, ty + 2.0f, layout.Width, box.Height + fontPx), &fmt, &shadow);
-			g.DrawString(text.c_str(), -1, &font, Gdiplus::RectF(layout.X, ty, layout.Width, box.Height + fontPx), &fmt, &white);
-			g.Flush(Gdiplus::FlushIntentionSync);
-			drawn = true;
+			fontPx = 24.0f;
 		}
-	}
+		Gdiplus::FontFamily segoe(L"Segoe UI");
+		const Gdiplus::FontFamily* family = (segoe.GetLastStatus() == Gdiplus::Ok) ? &segoe : Gdiplus::FontFamily::GenericSansSerif();
+		Gdiplus::Font font(family, fontPx, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+		Gdiplus::StringFormat fmt;
+		fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
 
-	BOOL updated = FALSE;
-	if (drawn)
-	{
-		POINT ptPos = { rc.left, rc.top };
-		SIZE sz = { w, h };
-		POINT ptSrc = { 0, 0 };
-		BLENDFUNCTION bf;
-		bf.BlendOp = AC_SRC_OVER;
-		bf.BlendFlags = 0;
-		bf.SourceConstantAlpha = 255;
-		bf.AlphaFormat = AC_SRC_ALPHA;
-		updated = UpdateLayeredWindow(hwnd, hdcScreen, &ptPos, &sz, hdcMem, &ptSrc, 0, &bf, ULW_ALPHA);
-		if (FALSE == updated)
+		Gdiplus::RectF layout(fw * 0.05f, 0.0f, fw * 0.9f, fh);
+		Gdiplus::RectF box;
+		g.MeasureString(text.c_str(), -1, &font, layout, &fmt, &box);
+
+		// logo (opcional)
+		Gdiplus::REAL logoW = 0.0f;
+		Gdiplus::REAL logoH = 0.0f;
+		std::unique_ptr<Gdiplus::Bitmap> logo;
+		if (!logoPath.empty())
 		{
-			DebugLogLastError(_T("UpdateLayeredWindow"));
+			logo.reset(new Gdiplus::Bitmap(logoPath.c_str()));
+			if (logo->GetLastStatus() == Gdiplus::Ok && logo->GetWidth() > 0 && logo->GetHeight() > 0)
+			{
+				const Gdiplus::REAL lw = static_cast<Gdiplus::REAL>(logo->GetWidth());
+				const Gdiplus::REAL lh = static_cast<Gdiplus::REAL>(logo->GetHeight());
+				Gdiplus::REAL ratio = (fw * 0.35f) / lw;
+				const Gdiplus::REAL ratioH = (fh * 0.20f) / lh;
+				if (ratioH < ratio)
+				{
+					ratio = ratioH;
+				}
+				if (ratio > 2.5f)
+				{
+					ratio = 2.5f;
+				}
+				logoW = lw * ratio;
+				logoH = lh * ratio;
+			}
+			else
+			{
+				logo.reset();
+			}
 		}
-	}
 
+		const Gdiplus::REAL gap = logo ? fontPx * 0.6f : 0.0f;
+		const Gdiplus::REAL totalH = logoH + gap + box.Height;
+		Gdiplus::REAL y = (fh - totalH) / 2.0f;
+		if (y < 0.0f)
+		{
+			y = 0.0f;
+		}
+		if (logo)
+		{
+			g.DrawImage(logo.get(), Gdiplus::RectF((fw - logoW) / 2.0f, y, logoW, logoH));
+		}
+		const Gdiplus::REAL ty = y + logoH + gap;
+		Gdiplus::SolidBrush shadow(Gdiplus::Color(170, 0, 0, 0));
+		Gdiplus::SolidBrush white(Gdiplus::Color(255, 255, 255, 255));
+		g.DrawString(text.c_str(), -1, &font, Gdiplus::RectF(layout.X + 2.0f, ty + 2.0f, layout.Width, box.Height + fontPx), &fmt, &shadow);
+		g.DrawString(text.c_str(), -1, &font, Gdiplus::RectF(layout.X, ty, layout.Width, box.Height + fontPx), &fmt, &white);
+		g.Flush(Gdiplus::FlushIntentionSync);
+	}
+	BitBlt(target, 0, 0, w, h, hdcMem, 0, 0, SRCCOPY);
 	SelectObject(hdcMem, oldBmp);
 	DeleteObject(hbm);
 	DeleteDC(hdcMem);
-	ReleaseDC(nullptr, hdcScreen);
-	if (updated != FALSE)
+}
+
+static LRESULT CALLBACK OverlayContentWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
+{
+	switch (message)
 	{
-		g_perPixelOverlay = true;
+	case WM_ERASEBKGND:
+		return 1;
+	case WM_CLOSE:
+		return 0;
+	case WM_PAINT:
+		{
+			PAINTSTRUCT ps;
+			HDC hdc = BeginPaint(hwnd, &ps);
+			if (hdc)
+			{
+				RECT rc;
+				if (FALSE != GetClientRect(hwnd, &rc) && rc.right > 0 && rc.bottom > 0)
+				{
+					DrawOverlayContent(hdc, rc.right, rc.bottom);
+				}
+				EndPaint(hwnd, &ps);
+			}
+		}
+		return 0;
+	default:
+		break;
 	}
-	return updated != FALSE;
+	return DefWindowProc(hwnd, message, wParam, lParam);
+}
+
+// A janela do logo e texto de cada janela de fundo fica guardada nela.
+static HWND OverlayContentOf(HWND hwnd)
+{
+	HWND content = reinterpret_cast<HWND>(GetWindowLongPtr(hwnd, GWLP_USERDATA));
+	return (content && FALSE != IsWindow(content)) ? content : nullptr;
 }
 
 // GestaoTI Remote: registro para diagnostico, em C:\Users\Public\Documents\gestaoti_overlay.log
@@ -559,24 +543,27 @@ static void OverlayLog(const wchar_t* format, ...)
 	SetLastError(lastError);
 }
 
-// Desenha o aviso; se nao der, escurece a tela de modo uniforme.
+// Aplica a transparencia escolhida ao fundo e redesenha o logo e o texto.
 static void PaintOverlay(HWND hwnd)
 {
-	const ULONGLONG begin = GetTickCount64();
-	const bool perPixel = RenderOverlay(hwnd);
-	if (!perPixel)
+	std::wstring text;
+	std::wstring logoPath;
+	BYTE alpha = 128;
+	ReadOverlayConfig(text, logoPath, alpha);
+	if (FALSE == SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA))
 	{
-		std::wstring text;
-		std::wstring logoPath;
-		BYTE alpha = 128;
-		ReadOverlayConfig(text, logoPath, alpha);
-		if (FALSE == SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA))
-		{
-			OverlayLog(L"SetLayeredWindowAttributes falhou, codigo %lu", GetLastError());
-		}
-		InvalidateRect(hwnd, nullptr, TRUE);
+		OverlayLog(L"SetLayeredWindowAttributes falhou, codigo %lu", GetLastError());
 	}
-	OverlayLog(L"desenho %s em %llu ms", perPixel ? L"com aviso" : L"uniforme", GetTickCount64() - begin);
+	InvalidateRect(hwnd, nullptr, TRUE);
+	UpdateWindow(hwnd);
+
+	const HWND content = OverlayContentOf(hwnd);
+	if (content)
+	{
+		InvalidateRect(content, nullptr, TRUE);
+		UpdateWindow(content);
+	}
+	OverlayLog(L"desenho feito, opacidade %u, aviso=%d", static_cast<unsigned int>(alpha), content ? 1 : 0);
 }
 
 // A janela aparece antes do desenho: o programa espera pouco tempo por ela, e o primeiro
@@ -584,8 +571,86 @@ static void PaintOverlay(HWND hwnd)
 static void ShowPrivacyWindow(HWND hwnd)
 {
 	ShowWindow(hwnd, SW_SHOW);
+	const HWND content = OverlayContentOf(hwnd);
+	if (content)
+	{
+		ShowWindow(content, SW_SHOWNA);
+	}
 	OverlayLog(L"janela mostrada, visivel=%d", IsWindowVisible(hwnd) ? 1 : 0);
 	PaintOverlay(hwnd);
+}
+
+// Esconde da captura (Windows 10 2004 em diante; antes disso quem esconde e a lupa).
+static void ProtectFromCapture(HWND hwnd)
+{
+	if (IsWindowsVersionOrGreater(10, 0, 19041, 0, 0) != TRUE)
+	{
+		return;
+	}
+	if (FALSE == SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE))
+	{
+		OverlayLog(L"SetWindowDisplayAffinity falhou, codigo %lu", GetLastError());
+	}
+	else
+	{
+		OverlayLog(L"janela escondida da captura");
+	}
+}
+
+// Janela do logo e do texto, pertencente a janela de fundo: fica sempre acima dela e e destruida
+// junto. Tem o mesmo titulo (para a lupa tambem a esconder) e outra classe (o programa so conta e
+// comanda as janelas de fundo). Se falhar, a tela fica so escurecida.
+static void CreateContentWindow(CreateWindowInBand createInBand, HWND owner, HINSTANCE hInstance, const TCHAR* title, UINT zbid, const RECT& monitorRect)
+{
+	static ATOM atom = 0;
+	if (atom == 0)
+	{
+		WNDCLASSEX wc = {};
+		wc.cbSize = sizeof(WNDCLASSEX);
+		wc.style = CS_HREDRAW | CS_VREDRAW;
+		wc.lpfnWndProc = OverlayContentWndProc;
+		wc.hInstance = hInstance;
+		wc.hCursor = LoadCursor(0, IDC_ARROW);
+		wc.lpszClassName = OverlayContentClassName;
+		atom = RegisterClassEx(&wc);
+		if (atom == 0)
+		{
+			OverlayLog(L"RegisterClassEx do aviso falhou, codigo %lu", GetLastError());
+			return;
+		}
+	}
+
+	HWND content = createInBand(
+		WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+		atom,
+		NULL,
+		0x80000000,
+		0, 0, 0, 0,
+		owner,
+		NULL,
+		hInstance,
+		LPVOID(atom),
+		zbid);
+	if (!content)
+	{
+		OverlayLog(L"janela do aviso nao criada, codigo %lu", GetLastError());
+		return;
+	}
+
+	if (FALSE == SetWindowText(content, title)
+		|| 0 == SetWindowPos(content, nullptr, monitorRect.left, monitorRect.top,
+			monitorRect.right - monitorRect.left, monitorRect.bottom - monitorRect.top, SWP_NOZORDER | SWP_NOACTIVATE)
+		|| 0 == SetWindowLong(content, GWL_EXSTYLE,
+			GetWindowLong(content, GWL_EXSTYLE) | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE)
+		|| FALSE == SetLayeredWindowAttributes(content, OVERLAY_KEY_COLOR, 0, LWA_COLORKEY))
+	{
+		OverlayLog(L"janela do aviso descartada, codigo %lu", GetLastError());
+		DestroyWindow(content);
+		return;
+	}
+	(void)SetDwmBoolWindowAttribute(content, DWMWA_EXCLUDED_FROM_PEEK, TRUE);
+	ProtectFromCapture(content);
+	SetWindowLongPtr(owner, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(content));
 }
 
 HWND CreateWin(HMODULE hModule, UINT zbid, const TCHAR* title, const TCHAR* classname, const RECT& monitorRect)
@@ -700,8 +765,11 @@ HWND CreateWin(HMODULE hModule, UINT zbid, const TCHAR* title, const TCHAR* clas
 		return FailCreatedWindow(hwnd, _T("SetWindowLong"));
 	}
 
-	// GestaoTI Remote: o aviso e desenhado ao mostrar a janela (ShowPrivacyWindow); ate la ela
-	// e transparente.
+	// GestaoTI Remote: transparencia uniforme ja na criacao (o valor escolhido e aplicado ao mostrar).
+	if (FALSE == SetLayeredWindowAttributes(hwnd, 0, 128, LWA_ALPHA))
+	{
+		return FailCreatedWindow(hwnd, _T("SetLayeredWindowAttributes"));
+	}
 
 	// Keep the privacy overlay visible when taskbar Peek previews another window.
 	// Do not use DWMWA_CLOAK here because it hides the privacy window itself.
@@ -710,18 +778,14 @@ HWND CreateWin(HMODULE hModule, UINT zbid, const TCHAR* title, const TCHAR* clas
 		return FailCreatedWindow(hwnd, _T("SetDwmBoolWindowAttribute DWMWA_EXCLUDED_FROM_PEEK"));
 	}
 
-	if (IsWindowsVersionOrGreater(10, 0, 19041, 0, 0) == TRUE)
-	{
-		if (FALSE == SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE))
-		{
-			OverlayLog(L"SetWindowDisplayAffinity falhou, codigo %lu", GetLastError());
-		}
-	}
+	ProtectFromCapture(hwnd);
 
 	if (FALSE == UpdateWindow(hwnd))
 	{
 		return FailCreatedWindow(hwnd, _T("UpdateWindow"));
 	}
+
+	CreateContentWindow(pCreateWindowInBand, hwnd, hInstance, title, zbid, monitorRect);
 
 	return hwnd;
 }
@@ -857,6 +921,11 @@ void SetPrivacyWindowsVisible(bool visible)
 		else
 		{
 			ShowWindow(hwnd, SW_HIDE);
+			const HWND content = OverlayContentOf(hwnd);
+			if (content)
+			{
+				ShowWindow(content, SW_HIDE);
+			}
 		}
 	}
 }
@@ -874,6 +943,12 @@ bool ResizePrivacyWindow(HWND hwnd, const RECT& monitorRect)
 	{
 		ShowErrorMsg(_T("SetWindowPos"));
 		return false;
+	}
+	const HWND content = OverlayContentOf(hwnd);
+	if (content)
+	{
+		SetWindowPos(content, nullptr, monitorRect.left, monitorRect.top,
+			monitorRect.right - monitorRect.left, monitorRect.bottom - monitorRect.top, SWP_NOZORDER | SWP_NOACTIVATE);
 	}
 	if (FALSE != IsWindowVisible(hwnd))
 	{
@@ -1165,13 +1240,12 @@ void OnPaintGdi(HWND hwnd, HDC hdc)
 VOID OnPaintGdiPlus(HWND hwnd, HDC hdc)
 {
 	(void)hwnd;
-	if (!hdc || g_perPixelOverlay)
+	if (!hdc)
 	{
-		// com transparencia por pixel o conteudo ja foi entregue ao sistema (RenderOverlay)
 		return;
 	}
 
-	// modo uniforme: so preto; a opacidade vem de SetLayeredWindowAttributes
+	// janela de fundo: so preto; a opacidade vem de SetLayeredWindowAttributes
 	Gdiplus::Graphics graphics(hdc);
 	graphics.Clear(Gdiplus::Color::Black);
 }
