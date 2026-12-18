@@ -2930,6 +2930,13 @@ impl Connection {
             if !self.check_login_scope(&lr).await {
                 return false;
             }
+            // GestaoTI Remote: computador sem aprovacao na plataforma nao e acessado
+            let platform = crate::mtec_auth::status();
+            if platform != crate::mtec_auth::APPROVED {
+                self.send_login_error(crate::mtec_auth::denied_message(platform))
+                    .await;
+                return false;
+            }
             self.awaiting_2fa = false;
             self.trusted_device = None;
             if !self.authorized {

@@ -1182,7 +1182,11 @@ pub fn main_get_lan_peers() -> String {
 pub fn main_get_connect_status() -> String {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
-        serde_json::to_string(&get_connect_status()).unwrap_or("".to_string())
+        let mut v = serde_json::to_value(get_connect_status()).unwrap_or_default();
+        if v.is_object() {
+            v["mtec_auth"] = serde_json::json!(crate::ui_interface::mtec_auth_status());
+        }
+        v.to_string()
     }
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
@@ -1190,7 +1194,11 @@ pub fn main_get_connect_status() -> String {
         if state > 0 {
             state = 1;
         }
-        serde_json::json!({ "status_num": state }).to_string()
+        #[cfg(target_os = "android")]
+        let mtec_auth = crate::mtec_auth::status();
+        #[cfg(target_os = "ios")]
+        let mtec_auth = "";
+        serde_json::json!({ "status_num": state, "mtec_auth": mtec_auth }).to_string()
     }
 }
 

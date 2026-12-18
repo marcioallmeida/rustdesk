@@ -35,6 +35,8 @@ class OnlineStatusWidget extends StatefulWidget {
 class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
   final _svcStopped = Get.find<RxBool>(tag: 'stop-service');
   final _svcIsUsingPublicServer = true.obs;
+  // GestaoTI Remote: situacao do computador na plataforma ('' = ainda sem resposta do servico)
+  final _mtecAuth = ''.obs;
   Timer? _updateTimer;
 
   double get em => 14.0;
@@ -118,6 +120,7 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(4),
                 color: _svcStopped.value ||
+                        mtecAuthMessage(_mtecAuth.value) != null ||
                         stateGlobal.svcStatus.value == SvcStatus.connecting
                     ? kColorWarn
                     : (stateGlobal.svcStatus.value == SvcStatus.ready
@@ -155,9 +158,12 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
 
   _buildConnStatusMsg() {
     widget.onSvcStatusChanged?.call();
+    final denied = mtecAuthMessage(_mtecAuth.value);
     return Text(
       _svcStopped.value
           ? translate("Service is not running")
+          : denied != null
+              ? denied
           : stateGlobal.svcStatus.value == SvcStatus.connecting
               ? translate("connecting_status")
               : stateGlobal.svcStatus.value == SvcStatus.notReady
@@ -176,6 +182,7 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
     final status =
         jsonDecode(await bind.mainGetConnectStatus()) as Map<String, dynamic>;
     final statusNum = status['status_num'] as int;
+    _mtecAuth.value = status['mtec_auth'] as String? ?? '';
     if (statusNum == 0) {
       stateGlobal.svcStatus.value = SvcStatus.connecting;
     } else if (statusNum == -1) {
@@ -189,6 +196,20 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
     try {
       stateGlobal.videoConnCount.value = status['video_conn_count'] as int;
     } catch (_) {}
+  }
+}
+
+/// GestaoTI Remote: aviso quando o computador nao esta aprovado na plataforma, ou null.
+String? mtecAuthMessage(String status) {
+  switch (status) {
+    case 'pendente':
+      return 'Aguardando aprovação na plataforma';
+    case 'bloqueado':
+      return 'Computador bloqueado na plataforma';
+    case 'sem-contato':
+      return 'Sem contato com a plataforma há mais de 3 dias';
+    default:
+      return null;
   }
 }
 

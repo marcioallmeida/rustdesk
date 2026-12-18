@@ -80,4 +80,7 @@ pub mod virtual_display_manager;
 #[cfg(windows)]
 pub mod mtec_remote;
 
+#[cfg(not(target_os = "ios"))]
+pub mod mtec_auth;
+
 mod kcp_stream;

@@ -966,6 +966,8 @@ async fn handle(data: Data, stream: &mut Connection) {
                     value = Some(Config::get_id());
                 } else if name == "temporary-password" {
                     value = Some(password::temporary_password());
+                } else if name == crate::mtec_auth::IPC_NAME {
+                    value = Some(crate::mtec_auth::status().to_owned());
                 } else if name == "permanent-password-storage-and-salt" {
                     let (storage, salt) = Config::get_local_permanent_password_storage_and_salt();
                     value = Some(storage + "\n" + &salt);
@@ -1757,6 +1759,15 @@ async fn get_config_async(name: &str, ms_timeout: u64) -> ResultType<Option<Stri
         }
     }
     return Ok(None);
+}
+
+/// GestaoTI Remote: pergunta ao servico se este computador esta aprovado (vazio = sem resposta).
+pub async fn get_mtec_auth() -> String {
+    get_config_async(crate::mtec_auth::IPC_NAME, 1_000)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default()
 }
 
 pub async fn set_config_async(name: &str, value: String) -> ResultType<()> {

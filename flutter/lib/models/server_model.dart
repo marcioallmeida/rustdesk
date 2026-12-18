@@ -35,6 +35,7 @@ class ServerModel with ChangeNotifier {
   bool _showElevation = false;
   bool hideCm = false;
   int _connectStatus = 0; // Rendezvous Server status
+  String _mtecAuth = ''; // GestaoTI Remote: situacao na plataforma
   String _verificationMethod = "";
   String _temporaryPasswordLength = "";
   bool _allowNumericOneTimePassword = false;
@@ -69,6 +70,7 @@ class ServerModel with ChangeNotifier {
   bool get showElevation => _showElevation;
 
   int get connectStatus => _connectStatus;
+  String get mtecAuth => _mtecAuth;
 
   String get verificationMethod {
     final index = [
@@ -153,8 +155,10 @@ class ServerModel with ChangeNotifier {
       final connectionStatus =
           jsonDecode(await bind.mainGetConnectStatus()) as Map<String, dynamic>;
       final statusNum = connectionStatus['status_num'] as int;
-      if (statusNum != _connectStatus) {
+      final mtecAuth = connectionStatus['mtec_auth'] as String? ?? '';
+      if (statusNum != _connectStatus || mtecAuth != _mtecAuth) {
         _connectStatus = statusNum;
+        _mtecAuth = mtecAuth;
         notifyListeners();
       }
 

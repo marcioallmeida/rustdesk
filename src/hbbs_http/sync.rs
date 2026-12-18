@@ -275,6 +275,12 @@ async fn start_hbbs_sync_async() {
                 }
                 if let Ok(s) = response {
                     if let Ok(mut rsp) = serde_json::from_str::<HashMap::<&str, Value>>(&s) {
+                        // so o painel gravado no programa aprova ou bloqueia este computador
+                        if url == format!("{}/api/heartbeat", crate::common::MTEC_PAINEL) {
+                            if let Some(Value::String(status)) = rsp.remove("mtec_auth") {
+                                crate::mtec_auth::apply(&status);
+                            }
+                        }
                         if rsp.remove("sysinfo").is_some() {
                             info_uploaded.uploaded = false;
                             #[cfg(windows)]

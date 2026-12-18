@@ -436,6 +436,14 @@ impl Client {
         if config::is_incoming_only() && !is_switch_sides_back(conn_type, &interface).await {
             bail!("Incoming only mode");
         }
+        // GestaoTI Remote: sem aprovacao na plataforma nao se abre conexao
+        #[cfg(not(target_os = "ios"))]
+        {
+            let platform = crate::mtec_auth::current_status().await;
+            if platform != crate::mtec_auth::APPROVED {
+                bail!(crate::mtec_auth::denied_message(&platform));
+            }
+        }
         // to-do: remember the port for each peer, so that we can retry easier
         if hbb_common::is_ip_str(peer) {
             return Ok((
